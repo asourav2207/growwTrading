@@ -13,7 +13,7 @@ async def unavailable(request):
     return JSONResponse({'error':'Connector setup required'},status_code=503,headers={'Cache-Control':'no-store'})
 
 required = ('MCP_BASE_URL','OAUTH_ISSUER','OAUTH_JWKS_URL','OAUTH_OWNER_SUB')
-if all(os.environ.get(k) for k in required):
+if os.environ.get('MCP_BASE_URL') and (os.environ.get('GROWW_MCP_TOKEN_SHA256') or all(os.environ.get(k) for k in required)):
     if os.environ.get('GROWW_ACCESS_TOKEN'):
         from pathlib import Path
         secret = Path('/tmp/groww_access_token')
@@ -23,6 +23,8 @@ if all(os.environ.get(k) for k in required):
     if os.environ.get('GROWW_TOKEN_FILE'):
         app=build_server().http_app()
         app.routes.insert(0,Route('/health',health))
+        from dashboard import routes
+        app.routes[0:0] = routes
     else:
         app=Starlette(routes=[Route('/health',health),Route('/{path:path}',unavailable,methods=['GET','POST','DELETE'])])
 else:

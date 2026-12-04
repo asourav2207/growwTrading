@@ -1,3 +1,23 @@
+# Active deployment: private Codex access and dashboard
+
+OAuth is optional legacy configuration. The current private deployment uses a random connector bearer key; Railway stores only its SHA-256 digest in `GROWW_MCP_TOKEN_SHA256`. This key is separate from the Groww broker access token. Both MCP and dashboard account endpoints require authentication. Never select unauthenticated/public access.
+
+On the owner's Mac, the private key is in `~/.codex/groww/private.token` (0600, directory 0700). Codex uses `http_headers_helper` to supply it without putting it in prompts, configuration text or browser storage. Restart Codex or open a new chat after configuration changes; verify the Groww tool list before claiming a plugin is available. Natural-language example: “Use Groww to list my current holdings.” This setup is a custom Codex MCP connection, not an installed ChatGPT web plugin.
+
+Hosted endpoint: https://groww-mcp-production.up.railway.app/mcp
+Hosted dashboard: https://groww-mcp-production.up.railway.app/dashboard
+Local automatic sign-in dashboard: http://127.0.0.1:8769 (start `local_dashboard.py`). The local gateway binds only to loopback, rejects foreign Host/Origin and cross-site requests, sends the key only to the fixed HTTPS backend, follows no redirects, and never logs account responses. Close the process when finished. Other processes running as your Mac user can access local files and the local dashboard; this is a single-user local interface.
+
+The hosted dashboard accepts the separate connector key in a password field; it retains it only in tab memory. Do not enter the Groww broker token there. Account responses disable caching; public HTML contains no account data.
+
+Supported MCP tools: holdings, positions, today's orders, individual order details/status/trades, margin, filtered account settings, and latest CASH prices (maximum 50 explicitly exchange-qualified symbols). All tools are read-only. The dashboard shows five account views, with the first 100 cash orders only. No buy/sell actions are implemented.
+
+Live market-price calls previously returned HTTP 403 while account calls succeeded. Prices may require additional permission from Groww. The dashboard intentionally shows purchase costs without invented valuations/P&L. A missing or denied quote is not zero and is not evidence of a loss. API token daily renewal remains a separate requirement; replacing OAuth does not renew Groww tokens.
+
+Rotation: generate a new random connector key privately, replace its local file, set the new SHA-256 digest on Railway, then redeploy. The old key stops working. To revoke all access, unset the digest and stop/reconfigure clients; the legacy OAuth mode requires all of its original settings. Never place either key in GitHub or screenshots.
+
+## Original OAuth setup (optional, not used by the current Codex connection)
+
 # Groww read-only ChatGPT connector
 
 Single-owner remote MCP server, using official Groww Trading APIs only. Built and documentation checked on 3 December 2026. This is source code for a private custom connector, not an official Groww or OpenAI integration. Deployment, identity-provider setup and live account verification remain operator steps.

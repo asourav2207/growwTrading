@@ -3,6 +3,8 @@ import os
 import re
 import asyncio
 import time
+import hashlib
+import hmac
 from pathlib import Path
 from typing import Annotated, Literal
 from datetime import datetime, timezone
@@ -11,6 +13,7 @@ from pydantic import Field, AnyHttpUrl
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import RemoteAuthProvider
+from fastmcp.server.auth import TokenVerifier, AccessToken
 from fastmcp.server.auth.providers.jwt import JWTVerifier
 
 Segment = Literal['CASH', 'FNO']
@@ -18,7 +21,22 @@ OrderId = Annotated[str, Field(pattern=r'^[A-Za-z0-9_-]{1,100}$')]
 Page = Annotated[int, Field(ge=0, le=10000)]
 Size = Annotated[int, Field(ge=1, le=100)]
 TradeSize = Annotated[int, Field(ge=1, le=50)]
-ALLOWED = re.compile(r'^/(holdings/user|positions/user|order/list|order/(detail|status|trades)/[A-Za-z0-9_-]{1,100}|margins/detail/user|user/detail)$')
+ALLOWED = re.compile(r'^/(holdings/user|positions/user|order/list|order/(detail|status|trades)/[A-Za-z0-9_-]{1,100}|margins/detail/user|user/detail|live-data/ltp|live-data/quote)$')
+
+class PrivateTokenVerifier(TokenVerifier):
+    def __init__(self, digest, **kwargs):
+        if not re.fullmatch(r'[a-f0-9]{64}', digest):
+            raise RuntimeError('Invalid private token hash configuration')
+        super().__init__(required_scopes=['groww:read'], **kwargs)
+        self.digest = digest
+
+    async def verify_token(self, token):
+        if not token or len(token) > 512:
+            return None
+        actual = hashlib.sha256(token.encode()).hexdigest()
+        if not hmac.compare_digest(actual, self.digest):
+            return None
+        return AccessToken(token=token, client_id='private-codex', scopes=['groww:read'])
 
 class OwnerVerifier(JWTVerifier):
     def __init__(self, owner, **kwargs):
@@ -55,7 +73,7 @@ class Groww:
                     async with client.stream('GET', 'https://api.groww.in/v1' + path,
                         params=params, headers={'Authorization': 'Bearer ' + token, 'X-API-VERSION': '1.0', 'Accept': 'application/json'}) as response:
                         if response.status_code in (401, 403):
-                            raise ToolError('Groww access denied or token expired. Rotate the server secret and check API entitlement.')
+                            raise ToolError('Groww denied this request (HTTP %s). Check token validity and permission for this endpoint.' % response.status_code)
                         if response.status_code == 429:
                             raise ToolError('Groww rate limit reached. Retry later.')
                         if response.status_code != 200:
@@ -88,10 +106,13 @@ def build_server():
     base = https('MCP_BASE_URL').rstrip('/')
     if AnyHttpUrl(base).path not in ('', '/'):
         raise RuntimeError('MCP_BASE_URL must be an origin without a path')
-    issuer = https('OAUTH_ISSUER')
-    verifier = OwnerVerifier(owner=required('OAUTH_OWNER_SUB'), jwks_uri=https('OAUTH_JWKS_URL'),
-        issuer=issuer, audience=base + '/mcp', required_scopes=['groww:read'])
-    auth = RemoteAuthProvider(token_verifier=verifier, authorization_servers=[AnyHttpUrl(issuer)], base_url=base)
+    if os.environ.get('GROWW_MCP_TOKEN_SHA256'):
+        auth = PrivateTokenVerifier(required('GROWW_MCP_TOKEN_SHA256'), base_url=base)
+    else:
+        issuer = https('OAUTH_ISSUER')
+        verifier = OwnerVerifier(owner=required('OAUTH_OWNER_SUB'), jwks_uri=https('OAUTH_JWKS_URL'),
+            issuer=issuer, audience=base + '/mcp', required_scopes=['groww:read'])
+        auth = RemoteAuthProvider(token_verifier=verifier, authorization_servers=[AnyHttpUrl(issuer)], base_url=base)
     mcp = FastMCP('Groww read-only', auth=auth, mask_error_details=True)
     groww = Groww(required('GROWW_TOKEN_FILE'))
     annotations = {'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': True}
@@ -130,6 +151,10 @@ def build_server():
         payload = result['data'] or {}
         result['data'] = {key: payload[key] for key in ('nse_enabled', 'bse_enabled', 'ddpi_enabled', 'active_segments') if key in payload}
         return result
+    @mcp.tool(annotations=annotations)
+    async def get_latest_prices(exchange_symbols: Annotated[list[Annotated[str, Field(pattern=r'^(NSE|BSE)_[A-Za-z0-9&_.-]{1,80}$')]], Field(min_length=1,max_length=50)]):
+        """Read last traded prices in INR. Requires Groww market-data permission; never substitutes missing prices with zero."""
+        return await groww.get('/live-data/ltp', segment='CASH', exchange_symbols=','.join(exchange_symbols))
     return mcp
 
 if __name__ == '__main__':
